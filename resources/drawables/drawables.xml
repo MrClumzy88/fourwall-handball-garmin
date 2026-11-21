@@ -1,0 +1,4 @@
+<drawables>
+    <bitmap id="LauncherIcon" filename="launcher.png"/>
+    <bitmap id="Killshot" filename="killshot.png"/>
+</drawables>

@@ -1,0 +1,326 @@
+import Toybox.Activity;
+import Toybox.Graphics;
+import Toybox.Lang;
+import Toybox.Sensor;
+import Toybox.System;
+import Toybox.Timer;
+import Toybox.UserProfile;
+import Toybox.WatchUi;
+
+// White text on black only. State is always shown as a word, never by color alone.
+class HandballView extends WatchUi.View {
+    const BLUE = 0x2896FF;   // handball blue (labels, lines, accents)
+    var t;
+    var icon = null;
+    var zones = null;   // [zone1 min, zone1 max, zone2 max, zone3 max, zone4 max, zone5 max]
+    const PAGES = 3;    // play screen pages: 0 main, 1 hits, 2 effort
+    var page = 0;
+
+    function initialize(tracker) {
+        View.initialize();
+        t = tracker;
+        icon = WatchUi.loadResource(Rez.Drawables.Killshot);
+        // use the HR zones set on the watch; fall back to % of max HR 185
+        try {
+            zones = UserProfile.getHeartRateZones(UserProfile.HR_ZONE_SPORT_GENERIC);
+        } catch (e) {
+            zones = null;
+        }
+        if (zones == null || zones.size() < 6) {
+            zones = [93, 111, 130, 148, 167, 185];
+        }
+    }
+
+    // redraw once a second even if sensor data is late (keeps clock and timers moving)
+    var tick = null;
+
+    function onShow() {
+        tick = new Timer.Timer();
+        tick.start(method(:onTick), 1000, true);
+    }
+
+    function onHide() {
+        if (tick != null) {
+            tick.stop();
+            tick = null;
+        }
+    }
+
+    function onTick() as Void {
+        WatchUi.requestUpdate();
+    }
+
+    // 0 = below zone 1, otherwise 1-5
+    function zoneOf(h) {
+        if (h == null || h < zones[0]) {
+            return 0;
+        }
+        for (var i = 1; i < 6; i++) {
+            if (h <= zones[i]) {
+                return i;
+            }
+        }
+        return 5;
+    }
+
+    function onUpdate(dc) {
+        dc.setColor(Graphics.COLOR_BLACK, Graphics.COLOR_BLACK);
+        dc.clear();
+        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+        var w = dc.getWidth();
+        var cx = w / 2;
+
+        if (t.state == Tracker.IDLE) {
+            drawIdle(dc, cx);
+        } else if (t.state == Tracker.DONE) {
+            drawSummary(dc, cx);
+        } else {
+            drawLive(dc, cx);
+        }
+    }
+
+    function drawIdle(dc, cx) {
+        var info = Sensor.getInfo();
+        var hr = (info != null && info.heartRate != null) ? info.heartRate.toString() : "--";
+        // killshot player icon (130 x 130)
+        if (icon != null) {
+            dc.drawBitmap(cx - 65, 38, icon);
+        }
+        dc.setColor(BLUE, Graphics.COLOR_TRANSPARENT);
+        vc(dc, cx, 196, Graphics.FONT_MEDIUM, "HANDBALL");
+        dc.drawLine(90, 226, cx * 2 - 90, 226);
+        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+        lab(dc, cx, 250, "HEART RATE");
+        vc(dc, cx, 296, Graphics.FONT_NUMBER_MILD, hr);
+        lab(dc, cx, 366, "PRESS START");
+    }
+
+    function drawLive(dc, cx) {
+        var ai = Activity.getActivityInfo();
+        var timeMs = (ai != null && ai.timerTime != null) ? ai.timerTime : 0;
+        var hr = (ai != null && ai.currentHeartRate != null) ? ai.currentHeartRate.toString() : "--";
+
+        var gameMs = timeMs - t.gameStartMs;
+        if (gameMs < 0) { gameMs = 0; }
+        var sp = t.spo2 > 0 ? t.spo2.toString() : "--";
+        var w = cx * 2;
+        var lbl = Graphics.FONT_XTINY;
+        var num = Graphics.FONT_NUMBER_MILD;
+        var lx = cx - 92;   // left cell center
+        var rx = cx + 92;   // right cell center
+
+        // Fixed bands for the 416 px round screen (text is vertically centered in each)
+        //   clock 40 | line 66 | HR 86/140 | line 182 | row2 204/242 | line 274 | row3 294/332 | status 382
+        dc.setColor(BLUE, Graphics.COLOR_TRANSPARENT);
+        dc.drawLine(100, 66, w - 100, 66);
+        dc.drawLine(24, 182, w - 24, 182);
+        dc.drawLine(18, 274, w - 18, 274);
+        dc.drawLine(70, 362, w - 70, 362);
+        var flash = t.flash();
+        var showWord = (t.state == Tracker.PAUSED) || (flash != null);
+        dc.drawLine(cx, showWord ? 182 : 66, cx, 362);   // divider runs through the HR row too
+        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+
+        // clock
+        vc(dc, cx, 38, Graphics.FONT_MEDIUM, clock());
+
+        // heart rate | zone (or a status word across the whole row)
+        if (t.state == Tracker.PAUSED) {
+            vc(dc, cx, 124, Graphics.FONT_LARGE, "PAUSED");
+        } else if (flash != null) {
+            dc.setColor(BLUE, Graphics.COLOR_TRANSPARENT);
+            vc(dc, cx, 124, Graphics.FONT_LARGE, flash);
+            dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+        } else {
+            // same cell layout as the rows below, numbers one size bigger
+            var z = zoneOf(ai != null ? ai.currentHeartRate : null);
+            lab(dc, lx, 92, "HEART RATE");
+            vc(dc, lx, 138, Graphics.FONT_NUMBER_MEDIUM, hr);
+            lab(dc, rx, 92, "ZONE");
+            vc(dc, rx, 138, Graphics.FONT_NUMBER_MEDIUM, z == 0 ? "--" : z.toString());
+        }
+
+        // rows 2-3 change with swipes; heart rate stays on top on every page
+        if (page == 1) {
+            // hits
+            lab(dc, lx, 204, "HITS");
+            vc(dc, lx, 242, num, t.hits.toString());
+            lab(dc, rx, 204, "HARD HITS");
+            vc(dc, rx, 242, num, t.hardHits.toString());
+            gameLab(dc, lx, 294, " HITS");
+            vc(dc, lx, 332, num, t.gameHits.toString());
+            gameLab(dc, rx, 294, " HARD");
+            vc(dc, rx, 332, num, t.gameHardHits.toString());
+        } else if (page == 2) {
+            // effort
+            var tot = t.workS + t.restS;
+            lab(dc, lx, 204, "WORK %");
+            vc(dc, lx, 242, num, tot > 0 ? ((t.workS * 100) / tot).toString() : "--");
+            // minutes: h:mm:ss is too wide for a cell once past an hour
+            lab(dc, rx, 204, "WORK MIN");
+            vc(dc, rx, 242, num, (t.workS / 60).toString());
+            lab(dc, lx, 294, "HRV MS");
+            vc(dc, lx, 332, num, t.rmssd > 0 ? t.rmssd.toString() : "--");
+            lab(dc, rx, 294, "CALORIES");
+            vc(dc, rx, 332, num, (ai != null && ai.calories != null) ? ai.calories.toString() : "--");
+        } else {
+            // main: game time | total time, pulse ox | hits
+            gameLab(dc, lx, 204, "");
+            vc(dc, lx, 242, num, fmtTime(gameMs));
+            lab(dc, rx, 204, "TOTAL");
+            vc(dc, rx, 242, num, fmtTime(timeMs));
+            lab(dc, lx, 294, "PULSE OX %");
+            vc(dc, lx, 332, num, sp);
+            lab(dc, rx, 294, "HITS");
+            vc(dc, rx, 332, num, t.hits.toString());
+        }
+        drawPageDots(dc);
+
+        // bottom: WORK = solid blue pill, REST = outlined pill (shape + word, not just color)
+        var pw = 96;
+        var ph = 30;
+        if (t.working) {
+            dc.setColor(BLUE, Graphics.COLOR_TRANSPARENT);
+            dc.fillRoundedRectangle(cx - pw / 2, 384 - ph / 2, pw, ph, ph / 2);
+            dc.setColor(Graphics.COLOR_BLACK, Graphics.COLOR_TRANSPARENT);
+            vc(dc, cx, 384, Graphics.FONT_XTINY, "WORK");
+        } else {
+            dc.setColor(BLUE, Graphics.COLOR_TRANSPARENT);
+            dc.setPenWidth(2);
+            dc.drawRoundedRectangle(cx - pw / 2, 384 - ph / 2, pw, ph, ph / 2);
+            dc.setPenWidth(1);
+            dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+            vc(dc, cx, 384, Graphics.FONT_XTINY, "REST");
+        }
+        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+    }
+
+    // swipe up = next page, swipe down = previous (wraps around)
+    function turnPage(step) {
+        page = (page + step + PAGES) % PAGES;
+        WatchUi.requestUpdate();
+    }
+
+    // page dots on the left edge: current = filled, others = outline (shape, not color)
+    function drawPageDots(dc) {
+        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+        for (var i = 0; i < PAGES; i++) {
+            var y = 208 + (i - 1) * 18;
+            if (i == page) {
+                dc.fillCircle(20, y, 5);
+            } else {
+                dc.drawCircle(20, y, 5);
+            }
+        }
+    }
+
+    // blue "GAME n<suffix>" label centered on (x, y), with the number in bold
+    function gameLab(dc, x, y, suffix) {
+        var f = Graphics.FONT_XTINY;
+        var a = "GAME ";
+        var n = t.game.toString();
+        var wa = dc.getTextWidthInPixels(a, f);
+        var wn = dc.getTextWidthInPixels(n, f) + 2;
+        var ws = suffix.length() > 0 ? dc.getTextWidthInPixels(suffix, f) : 0;
+        var left = x - (wa + wn + ws) / 2;
+        var j = Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER;
+        dc.setColor(BLUE, Graphics.COLOR_TRANSPARENT);
+        dc.drawText(left, y, f, a, j);
+        // fake bold: no bold system font, so draw the number 3 times, 1 px apart
+        for (var k = 0; k < 3; k++) {
+            dc.drawText(left + wa + k, y, f, n, j);
+        }
+        if (ws > 0) {
+            dc.drawText(left + wa + wn, y, f, suffix, j);
+        }
+        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+    }
+
+    // small blue label centered on (x, y)
+    function lab(dc, x, y, text) {
+        dc.setColor(BLUE, Graphics.COLOR_TRANSPARENT);
+        vc(dc, x, y, Graphics.FONT_XTINY, text);
+        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+    }
+
+    // draw text centered on (x, y)
+    function vc(dc, x, y, font, text) {
+        dc.drawText(x, y, font, text, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+    }
+
+    function clock() {
+        var c = System.getClockTime();
+        var h = c.hour;
+        if (!System.getDeviceSettings().is24Hour) {
+            h = h % 12;
+            if (h == 0) { h = 12; }
+        }
+        return h + ":" + c.min.format("%02d");
+    }
+
+    function drawSummary(dc, cx) {
+        var s = t.summary;
+        if (s == null) {
+            vc(dc, cx, 208, Graphics.FONT_MEDIUM, "DISCARDED");
+            return;
+        }
+        var tot = t.workS + t.restS;
+        var pct = tot > 0 ? (t.workS * 100) / tot : 0;
+        var w = cx * 2;
+        var lbl = Graphics.FONT_XTINY;
+        var num = Graphics.FONT_NUMBER_MILD;
+        var lx = cx - 92;
+        var rx = cx + 92;
+
+        // same grid as the play screen
+        dc.setColor(BLUE, Graphics.COLOR_TRANSPARENT);
+        dc.drawLine(100, 74, w - 100, 74);
+        dc.drawLine(22, 166, w - 22, 166);
+        dc.drawLine(18, 258, w - 18, 258);
+        dc.drawLine(60, 348, w - 60, 348);
+        dc.drawLine(cx, 74, cx, 348);
+        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+
+        dc.setColor(BLUE, Graphics.COLOR_TRANSPARENT);
+        vc(dc, cx, 46, Graphics.FONT_SMALL, "SAVED");
+        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+
+        lab(dc, lx, 98, "AVG HR");
+        vc(dc, lx, 134, num, val(s[:avgHr]));
+        lab(dc, rx, 98, "MAX HR");
+        vc(dc, rx, 134, num, val(s[:maxHr]));
+
+        lab(dc, lx, 190, "TIME");
+        vc(dc, lx, 226, num, fmtTime(s[:timeMs]));
+        lab(dc, rx, 190, "CALORIES");
+        vc(dc, rx, 226, num, val(s[:cal]));
+
+        lab(dc, lx, 280, "HITS");
+        vc(dc, lx, 316, num, t.hits.toString());
+        // max g is useless here: the sensor clips at ~13.9 g, so nearly every session reads 13.8
+        lab(dc, rx, 280, "HARD HITS");
+        vc(dc, rx, 316, num, t.hardHits.toString());
+
+        lab(dc, cx, 374, "WORK " + pct + "%   GAMES " + t.game);
+    }
+
+    function center(dc, cx, y, font, text) {
+        dc.drawText(cx, y, font, text, Graphics.TEXT_JUSTIFY_CENTER);
+    }
+
+    function val(v) {
+        return v == null ? "--" : v.toString();
+    }
+
+    function fmtTime(ms) {
+        if (ms == null) { ms = 0; }
+        var s = ms / 1000;
+        var h = s / 3600;
+        var m = (s % 3600) / 60;
+        var sec = s % 60;
+        if (h > 0) {
+            return h + ":" + m.format("%02d") + ":" + sec.format("%02d");
+        }
+        return m + ":" + sec.format("%02d");
+    }
+}

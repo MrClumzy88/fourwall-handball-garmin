@@ -1,0 +1,15 @@
+# build output (rebuild with monkeyc)
+bin/
+*.prg
+*.prg.debug.xml
+
+# recorded sessions = personal health data, kept local only
+data/
+*.fit
+*.csv
+
+# never commit signing keys
+*.der
+*.pem
+
+__pycache__/
