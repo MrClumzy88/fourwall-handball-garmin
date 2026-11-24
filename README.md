@@ -18,13 +18,19 @@ Health stats only. No scoring and no opponent tracking.
 - **Raw motion saved** so we can tune the detection later and try right-hand detection.
 - **Results:** summary screen on the watch, custom charts in Garmin Connect, one row per session in an Excel log.
 
-## Calibration session (to tune hits from real data)
-Use the bottom button (next game) to mark each part:
-1. Game 1: ~1 min moving around the court, no hitting
-2. Game 2: 20 left-hand hits, counted
-3. Game 3: 20 right-hand hits, counted
-4. Game 4: a few minutes of normal play
-Then plug in the watch. Session files are saved in `data/sessions/`.
+## Calibration (guided, v0.4.0)
+Start, press the top button, scroll to **Calibrate** (under Discard). About 10-12 min, 24 steps:
+still / walk / run / shuffle, left throws, left hits (underhand, sidearm, overhand, soft, hard), air swings,
+catches, bounces, right throws, right hits, serve, clap, fix gloves, rally alone, stand still 60 s.
+- Each step: 5 s countdown, long buzz = go. Timed steps move on by themselves. Counted steps (5 times): press the
+  bottom button when done. Top button = menu: Redo step (during the countdown: redo the one just finished) /
+  Skip step / End calibrate.
+- Calibration hits and time stay out of the totals, work/rest and games. No press for 3 min on a counted step ends it, so
+  forgetting never stops normal counting.
+- Results screen: left hits seen vs real, false hits, right hits seen. The watch does NOT retune itself; the labeled
+  data is for tuning on the PC.
+- FIT: `cal_step` (id 19) every second: 0 = normal, 1-99 = doing that step, 100 + id = getting ready. If an id
+  appears twice (redo), the last run counts. Step ids are in `source/Calibration.mc`.
 
 ## Tuning log
 - 2026-11-17: 38 s test (~6 real hits per Kevin, then moving around) → 14 hits counted at 3.5 g. 8 g + 600 mg/ms at 100 Hz found only 3. Settled on 5 g + 300 mg/ms: finds the same 5 hits (seconds 3-8) across a wide range of settings and ignores the moving-around part. Pulse Ox read fine (99%). HRV came through empty (to investigate).
@@ -38,6 +44,14 @@ Then plug in the watch. Session files are saved in `data/sessions/`.
   - v0.2.0: hard hit = ≥10 g AND gyro ≥1000 deg/s (counted even if not sharp); 1 s between hits; active = 500 mg, hold 3 s; game break = ≤10 active seconds in the last 2 min, split after 5 active seconds in 30 s. Replay: 256 hits (82 hard), work 40%, one auto split at min 71.5 (the real break), none at cool-down. Summary screen shows HARD HITS instead of MAX HIT G. FIT: game_avg_hit/avg_hit replaced by game_hard_hits/hard_hits (new ids 16/17).
   - Kevin confirmed breaks at ~10:06 (min 30) and ~10:45 (min 70), besides his two button presses (min 15, 42). Break rule loosened to ≤14 active seconds in 2 min: with no button presses it finds all four breaks (15.6, 31.1, 43.9, 71.5) and nothing else; with his presses it adds just 31.1 and 71.5. Narrow margin (12 misses one, 16 adds a false split at cool-down), so re-check on the next sessions.
   - Not verified: which spikes are really ball contacts. The ~90 sharp spikes with little wrist rotation could be catches. Needs the labeled drill session above.
+- 2026-11-23: second real session, 81 min (v0.2.2): 8 min warm-up, 19 min sitting, then 5 games (53 min). App said 177 hits (75 hard), work 29%, 6 games. Replay of the raw data matches exactly (177 / 75 / 1459 s work). Games only: 116 hits, work 36%.
+  - HRV was zero the whole session, even sitting still for 19 min. v0.2.x added the gyro to the live listener; that is the prime suspect, not proven. Also, the 11-21 note above was wrong: HRV was NOT working. The value changed only 142 times in 93 min and froze for up to 285 s, so ignore that 16 ms median.
+  - 8 bumps counted as hits while sitting (6 clearly inside the break).
+  - Game splits: with the button presses, 5 for 5, no extras (the first was automatic, after the sit). With no presses, auto alone would find only 2 of 5 (28.2, 71.5) plus one extra at 44.8. A shorter minimum game (200 s work) finds 4 of 5, but it fires just before the button and makes duplicate games, so left alone.
+  - Hits split into two clear groups by wrist speed: above 1000 deg/s (swings) and below 800 (jolts, maybe catches). All 8 sitting bumps were in the slow group, and so are ~60% of game hits. Can't tell catches from soft hits without the labeled drill.
+  - v0.3.0: live gyro removed (raw gyro still saved). Hard hit = >= 10 g and >= 7 samples above 6 g; replay 256/78 vs 256/82 (11-21), 178/77 vs 177/75 (11-23). Hits during a detected break don't count unless play resumes within 30 s; with both changes 253/78 and 172/77. HRV shows "--" after 5 s without beats. FIT: game_max_hit (7) replaced by beats per second (new id 18) so the next session shows whether HRV data is arriving.
+  - Not verified: that removing the gyro brings heart beats back. Heart rate was far lower than 11-21; Kevin confirmed it was easy play, so the reading is fine.
+- 2026-11-24: v0.4.0 adds guided calibration. FIT: max_hit (13) replaced by cal_step (19), the 16-field limit is full.
 
 ## Later
 - Detect right-hand hits from left-wrist body motion (needs a labeled drill session: ~20 counted right-hand hits).
@@ -47,8 +61,8 @@ Then plug in the watch. Session files are saved in `data/sessions/`.
 Chest strap, scoring/serve tracking, opponent records, screen lock.
 
 ## Using it on the watch
-- Top button: START. During play: pause, which opens the menu (Resume / Save / Discard).
-- Bottom button during play: next game. Taps are ignored.
+- Top button: START. During play: pause, which opens the menu (Resume / Save / Discard / Calibrate).
+- Bottom button during play: next game (during calibration: done with this step). Taps are ignored.
 - Swipe up/down during play flips pages (dots on the left): main (game time, total, Pulse Ox, hits) / hits (total, hard, this game's) / effort (work %, work minutes, HRV, calories). Heart rate stays on top of every page.
 - Saves as Racquetball sport, named "Handball", in Garmin Connect.
 

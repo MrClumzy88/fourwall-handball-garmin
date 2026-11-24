@@ -47,6 +47,7 @@ class HandballView extends WatchUi.View {
     }
 
     function onTick() as Void {
+        t.calTick();
         WatchUi.requestUpdate();
     }
 
@@ -74,9 +75,100 @@ class HandballView extends WatchUi.View {
             drawIdle(dc, cx);
         } else if (t.state == Tracker.DONE) {
             drawSummary(dc, cx);
+        } else if (t.cal != null && t.state == Tracker.RECORDING) {
+            if (t.cal.active()) {
+                drawCal(dc, cx);
+            } else {
+                drawCalResults(dc, cx);
+            }
         } else {
             drawLive(dc, cx);
         }
+    }
+
+    // one calibration step: who / what / how many, then countdown, timer or hits seen
+    function drawCal(dc, cx) {
+        var c = t.cal;
+        var s = c.step();
+        var now = t.nowMs();
+        var w = cx * 2;
+        var ready = c.phase == Calibration.READY;
+
+        dc.setColor(BLUE, Graphics.COLOR_TRANSPARENT);
+        dc.drawLine(100, 66, w - 100, 66);
+        dc.drawLine(24, 210, w - 24, 210);
+        dc.drawLine(50, 346, w - 50, 346);
+        lab(dc, cx, 44, "STEP " + (c.idx + 1) + " OF " + c.steps.size());
+        lab(dc, cx, 92, s[1]);
+        // long names ("THROW UNDERHAND") don't fit the round screen in MEDIUM
+        var f = dc.getTextWidthInPixels(s[2], Graphics.FONT_MEDIUM) > 350 ? Graphics.FONT_SMALL : Graphics.FONT_MEDIUM;
+        vc(dc, cx, 132, f, s[2]);
+        vc(dc, cx, 178, Graphics.FONT_SMALL, s[3] > 0 ? s[3] + " TIMES" : s[4] + " SECONDS");
+
+        if (ready) {
+            lab(dc, cx, 234, "GET READY");
+            vc(dc, cx, 290, Graphics.FONT_NUMBER_MEDIUM, c.left(now).toString());
+        } else if (c.isTimed()) {
+            lab(dc, cx, 234, "SECONDS LEFT");
+            vc(dc, cx, 290, Graphics.FONT_NUMBER_MEDIUM, c.left(now).toString());
+        } else {
+            lab(dc, cx, 234, "HITS SEEN");
+            vc(dc, cx, 290, Graphics.FONT_NUMBER_MEDIUM, c.seen[c.idx].toString());
+        }
+
+        // bottom pill, same idea as WORK/REST: solid = go, outline = wait
+        if (ready) {
+            pill(dc, cx, "WAIT", false);
+        } else {
+            pill(dc, cx, c.isTimed() ? "GO" : "PRESS = DONE", true);
+        }
+    }
+
+    function drawCalResults(dc, cx) {
+        var c = t.cal;
+        var w = cx * 2;
+        var num = Graphics.FONT_NUMBER_MILD;
+        var lx = cx - 92;
+        var rx = cx + 92;
+        var l = c.score(Calibration.K_LEFT);
+        var r = c.score(Calibration.K_RIGHT);
+        var f = c.score(Calibration.K_NOT);
+
+        dc.setColor(BLUE, Graphics.COLOR_TRANSPARENT);
+        vc(dc, cx, 62, Graphics.FONT_SMALL, "CALIBRATION");
+        dc.drawLine(60, 100, w - 60, 100);
+        dc.drawLine(18, 206, w - 18, 206);
+        dc.drawLine(40, 312, w - 40, 312);
+        dc.drawLine(cx, 100, cx, 312);
+        // "seen / real" uses words, not color: the second number is what he actually did
+        lab(dc, lx, 126, "LEFT SEEN");
+        vc(dc, lx, 170, num, l[0].toString());
+        lab(dc, rx, 126, "LEFT REAL");
+        vc(dc, rx, 170, num, l[1].toString());
+        lab(dc, lx, 232, "FALSE HITS");
+        vc(dc, lx, 276, num, f[0].toString());
+        lab(dc, rx, 232, "RIGHT SEEN");
+        vc(dc, rx, 276, num, r[0].toString());
+        lab(dc, cx, 344, c.doneCount() + " OF " + c.steps.size() + " STEPS");
+        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+    }
+
+    function pill(dc, cx, text, solid) {
+        var f = Graphics.FONT_XTINY;
+        var ph = 30;
+        var pw = dc.getTextWidthInPixels(text, f) + 36;
+        dc.setColor(BLUE, Graphics.COLOR_TRANSPARENT);
+        if (solid) {
+            dc.fillRoundedRectangle(cx - pw / 2, 372 - ph / 2, pw, ph, ph / 2);
+            dc.setColor(Graphics.COLOR_BLACK, Graphics.COLOR_TRANSPARENT);
+        } else {
+            dc.setPenWidth(2);
+            dc.drawRoundedRectangle(cx - pw / 2, 372 - ph / 2, pw, ph, ph / 2);
+            dc.setPenWidth(1);
+            dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+        }
+        vc(dc, cx, 372, f, text);
+        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
     }
 
     function drawIdle(dc, cx) {

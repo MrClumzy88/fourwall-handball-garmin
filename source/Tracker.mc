@@ -23,10 +23,13 @@ class Tracker {
     // 2026-11-21 game (93 min): 16 hits were counted twice (follow-through ringing < 1 s later).
     const HIT_REFRACTORY_MS = 1000;  // no new hit starts within this long of a counted one
     // The sensor clips at 8 g per axis and ~1150 deg/s per axis, so a full swing reads as a flat
-    // 12-14 g plateau where the "sharpness" test is luck. A swing this big AND this fast counts
-    // as a (hard) hit even when it isn't sharp. 2026-11-21: ~82 of 256 hits.
+    // 12-14 g plateau where the "sharpness" test is luck. A swing this big AND this long counts
+    // as a (hard) hit even when it isn't sharp. v0.2 used gyro >= 1000 deg/s instead; replayed,
+    // this accel-only rule gives 256/78 vs 256/82 (11-21) and 178/77 vs 177/75 (11-23), and
+    // barely moves for 5-9 samples.
     const HARD_HIT_MG = 10000;
-    const HARD_HIT_DPS = 1000;       // gyro peak (deg/s) in the hit window
+    const HARD_HOLD_MG = 6000;       // samples at or above this...
+    const HARD_HOLD_SAMPLES = 7;     // ...in the hit window (10 ms each)
     // 2026-11-21: rallies are 3-10 s bursts above ~500 mg; walking between rallies is 100-400 mg.
     // The old 250 mg / 4 s called 77% of the session "work"; 500 / 3 gives ~40%.
     const WORK_MOTION_MG = 500;      // wrist movement (std dev, milli-g) that counts as active
@@ -42,7 +45,7 @@ class Tracker {
     const RESUME_ACTIVE_S = 5;       // ...within the last RESUME_WINDOW_S
     const MIN_GAME_WORK_S = 240;     // a game needs at least this much work before auto split
     const USE_SPO2 = true;           // try to read Pulse Ox during play
-    const USE_GYRO = true;           // gyro is needed to spot hard (clipped) swings
+    const BEAT_GAP_S = 5;            // no beats for this long = start HRV over (don't show a frozen value)
 
     // ---- states ----
     enum { IDLE, RECORDING, PAUSED, DONE }
@@ -52,9 +55,9 @@ class Tracker {
     var logger = null;
 
     // FIT fields
-    var fHitG, fMotion, fWorking, fHrv, fSpo2;
-    var fLapHits, fLapWork, fLapMaxG, fLapHard;
-    var fHits, fWorkS, fRestS, fWorkPct, fMaxG, fHard, fGames;
+    var fHitG, fMotion, fWorking, fHrv, fSpo2, fBeats, fCal;
+    var fLapHits, fLapWork, fLapHard;
+    var fHits, fWorkS, fRestS, fWorkPct, fHard, fGames;
 
     // running totals
     var hits = 0;
@@ -65,7 +68,6 @@ class Tracker {
     var game = 1;
     var gameHits = 0;
     var gameHardHits = 0;
-    var gameMaxG = 0.0;
     var gameWorkS = 0;
     var gameStartSec = 0;
     var gameStartMs = 0;    // activity timer (ms) when this game started
@@ -87,17 +89,25 @@ class Tracker {
     var hitStartMs = 0;
     var hitPeakMg = 0.0;
     var hitJerk = 0.0;
-    var hitDps = 0.0;
+    var hitHold = 0;        // samples >= HARD_HOLD_MG in the open window
     var lastHitMs = -100000;
     var prevMg = 1000.0;
     var secPeakG = 0.0;
 
+    // Hits seen during a game break: [time ms, hard, g]. Only counted if play resumes within
+    // RESUME_WINDOW_S (2026-11-23: 6 bumps were counted in 19 min of sitting).
+    var breakHits = [];
+
     // heart-beat intervals for HRV
     var beats = [];
+    var beatGapS = 0;
 
     // shown on screen for a moment after a game split
     var flashText = null;
     var flashUntilMs = 0;
+
+    // guided calibration (null = not calibrating)
+    var cal = null;
 
     var summary = null;
 
@@ -145,27 +155,13 @@ class Tracker {
             }
             session = ActivityRecording.createSession(opts);
             makeFields();
-            var ok = false;
-            if (USE_GYRO) {
-                try {
-                    Sensor.registerSensorDataListener(method(:onSensor), {
-                        :period => 1,
-                        :accelerometer => {:enabled => true, :sampleRate => SAMPLE_RATE},
-                        :gyroscope => {:enabled => true, :sampleRate => SAMPLE_RATE},
-                        :heartBeatIntervals => {:enabled => true}
-                    });
-                    ok = true;
-                } catch (e) {
-                    ok = false;
-                }
-            }
-            if (!ok) {
-                Sensor.registerSensorDataListener(method(:onSensor), {
-                    :period => 1,
-                    :accelerometer => {:enabled => true, :sampleRate => SAMPLE_RATE},
-                    :heartBeatIntervals => {:enabled => true}
-                });
-            }
+            // No gyro here on purpose: v0.2.x asked for it and got zero heart beats in 81 min
+            // (2026-11-23), v0.1.0 without it got some. Raw gyro is still saved by the logger.
+            Sensor.registerSensorDataListener(method(:onSensor), {
+                :period => 1,
+                :accelerometer => {:enabled => true, :sampleRate => SAMPLE_RATE},
+                :heartBeatIntervals => {:enabled => true}
+            });
             session.start();
             state = RECORDING;
             vibe(300);
@@ -201,10 +197,12 @@ class Tracker {
         fWorking  = session.createField("working",      2, U8,  {:mesgType => R, :units => "0/1"});
         fHrv      = session.createField("hrv_rmssd",    3, U16, {:mesgType => R, :units => "ms"});
         fSpo2     = session.createField("spo2",         4, U8,  {:mesgType => R, :units => "%"});
+        fBeats    = session.createField("beats",       18, U8,  {:mesgType => R, :units => "beats"});
+        fCal      = session.createField("cal_step",    19, U8,  {:mesgType => R, :units => "step"});
 
         fLapHits  = session.createField("game_hits",    5, U16, {:mesgType => L, :units => "hits"});
         fLapWork  = session.createField("game_work",    6, U32, {:mesgType => L, :units => "s"});
-        fLapMaxG  = session.createField("game_max_hit", 7, F,   {:mesgType => L, :units => "g"});
+        // id 7 (game_max_hit) retired 2026-11-24: always ~13.8, its slot went to "beats".
         // ids 8 (game_avg_hit) and 14 (avg_hit) retired 2026-11-21: avg g is meaningless when
         // the sensor clips at ~13.9 g. New ids so old and new files never mix field types.
         fLapHard  = session.createField("game_hard_hits", 16, U16, {:mesgType => L, :units => "hits"});
@@ -213,7 +211,7 @@ class Tracker {
         fWorkS    = session.createField("work_time",   10, U32, {:mesgType => S, :units => "s"});
         fRestS    = session.createField("rest_time",   11, U32, {:mesgType => S, :units => "s"});
         fWorkPct  = session.createField("work_pct",    12, U8,  {:mesgType => S, :units => "%"});
-        fMaxG     = session.createField("max_hit",     13, F,   {:mesgType => S, :units => "g"});
+        // id 13 (max_hit) retired 2026-11-24 for "cal_step" (16 fields is the limit)
         fHard     = session.createField("hard_hits",   17, U16, {:mesgType => S, :units => "hits"});
         fGames    = session.createField("games",       15, U8,  {:mesgType => S, :units => "games"});
     }
@@ -223,8 +221,8 @@ class Tracker {
         if (state != RECORDING) {
             return;
         }
+        calTick();
         var a = data.accelerometerData;
-        var g = (data has :gyroscopeData) ? data.gyroscopeData : null;
         var hr = data.heartRateData;
         var sp = 0;
         var info = Sensor.getInfo();
@@ -233,21 +231,18 @@ class Tracker {
         }
         processSecond(
             a != null ? a.x : null, a != null ? a.y : null, a != null ? a.z : null,
-            g != null ? g.x : null, g != null ? g.y : null, g != null ? g.z : null,
             hr != null ? hr.heartBeatIntervals : null,
             sp);
         WatchUi.requestUpdate();
     }
 
     // The core logic for one second of data. Separate so tests can feed fake data.
-    // gx/gy/gz (deg/s) may be null or a different length than the accel arrays.
-    function processSecond(xs, ys, zs, gx, gy, gz, ib, sp) {
+    function processSecond(xs, ys, zs, ib, sp) {
         secIdx++;
         secPeakG = 0.0;
 
         if (xs != null && xs.size() > 0) {
             var n = xs.size();
-            var gn = (gx != null && gy != null && gz != null) ? gx.size() : 0;
             var sum = 0.0;
             var sumSq = 0.0;
             for (var i = 0; i < n; i++) {
@@ -257,13 +252,8 @@ class Tracker {
                 var m = Math.sqrt(x * x + y * y + z * z);
                 sum += m;
                 sumSq += m * m;
-                var dps = 0.0;
-                if (gn > 0) {
-                    var k = (i * gn) / n;    // matching gyro sample
-                    dps = Math.sqrt(gx[k] * gx[k] + gy[k] * gy[k] + gz[k] * gz[k]);
-                }
                 sampleIdx++;
-                checkHit(m, dps, (sampleIdx * 1000) / SAMPLE_RATE);
+                checkHit(m, (sampleIdx * 1000) / SAMPLE_RATE);
             }
             var mean = sum / n;
             var v = sumSq / n - mean * mean;
@@ -272,12 +262,18 @@ class Tracker {
             motion = 0;
         }
 
-        // HRV from beat-to-beat intervals
+        // HRV from beat-to-beat intervals. Beats come in bursts on the wrist (2026-11-21: the
+        // value changed only 142 times in 93 min), so drop old ones after a gap.
+        var newBeats = 0;
         if (ib != null) {
             for (var j = 0; j < ib.size(); j++) {
                 var b = ib[j];
                 if (b >= 300 && b <= 2000) {
+                    if (newBeats == 0 && beatGapS >= BEAT_GAP_S) {
+                        beats = [];
+                    }
                     beats.add(b);
+                    newBeats++;
                 }
             }
             if (beats.size() > 60) {
@@ -285,9 +281,20 @@ class Tracker {
             }
             rmssd = calcRmssd();
         }
+        beatGapS = newBeats > 0 ? 0 : beatGapS + 1;
+        if (beatGapS >= BEAT_GAP_S) {
+            rmssd = 0;    // shows "--"
+        }
 
         // Pulse Ox (0 = no reading this second)
         spo2 = sp;
+
+        // calibration is not play: leave work/rest, break and game logic exactly as they were
+        if (calibrating()) {
+            working = false;
+            writeSecond(newBeats);
+            return;
+        }
 
         // work vs rest
         var active = motion >= WORK_MOTION_MG;
@@ -317,13 +324,18 @@ class Tracker {
             restS++;
         }
 
-        // write this second's values
+        writeSecond(newBeats);
+    }
+
+    function writeSecond(newBeats) {
         if (session != null) {
             fHitG.setData(secPeakG);
             fMotion.setData(motion > 65000 ? 65000 : motion);
             fWorking.setData(working ? 1 : 0);
             fHrv.setData(rmssd > 65000 ? 65000 : rmssd);
             fSpo2.setData(spo2);
+            fBeats.setData(newBeats);
+            fCal.setData(cal != null ? cal.label() : 0);
             writeLapFields();
             writeSessionFields();
         }
@@ -338,7 +350,7 @@ class Tracker {
         return c;
     }
 
-    function checkHit(m, dps, tMs) {
+    function checkHit(m, tMs) {
         // sharpness: change in force per ms since the previous sample
         var jerk = (m - prevMg).abs() * SAMPLE_RATE / 1000.0;
         prevMg = m;
@@ -346,7 +358,7 @@ class Tracker {
             if (tMs - hitStartMs <= HIT_WINDOW_MS) {
                 if (m > hitPeakMg) { hitPeakMg = m; }
                 if (jerk > hitJerk) { hitJerk = jerk; }
-                if (dps > hitDps) { hitDps = dps; }
+                if (m >= HARD_HOLD_MG) { hitHold++; }
                 return;
             }
             closeHit();
@@ -356,7 +368,7 @@ class Tracker {
             hitStartMs = tMs;
             hitPeakMg = m;
             hitJerk = jerk;
-            hitDps = dps;
+            hitHold = m >= HARD_HOLD_MG ? 1 : 0;
         }
     }
 
@@ -365,14 +377,28 @@ class Tracker {
             return;
         }
         hitOpen = false;
-        // sharp jolt = ball impact. Big + fast swing = hard hit whose jolt is hidden by clipping.
-        // Big but smooth and slow = running / arm swing, not a hit.
-        var hard = hitPeakMg >= HARD_HIT_MG && hitDps >= HARD_HIT_DPS;
+        // sharp jolt = ball impact. Big + long swing = hard hit whose jolt is hidden by clipping.
+        // Anything else over the threshold = running / arm swing, not a hit.
+        var hard = hitPeakMg >= HARD_HIT_MG && hitHold >= HARD_HOLD_SAMPLES;
         if (hitJerk < HIT_JERK_MG_PER_MS && !hard) {
             return;
         }
         lastHitMs = hitStartMs;
         var g = hitPeakMg / 1000.0;
+        if (calibrating()) {
+            cal.hit();              // scored per step, never in the totals
+            if (g > secPeakG) { secPeakG = g; }
+            return;
+        }
+        if (pendingSplit) {
+            breakHits.add([hitStartMs, hard, g]);   // on a break: count later, maybe
+            return;
+        }
+        addHit(hard, g);
+        if (g > secPeakG) { secPeakG = g; }
+    }
+
+    function addHit(hard, g) {
         hits++;
         gameHits++;
         if (hard) {
@@ -380,8 +406,19 @@ class Tracker {
             gameHardHits++;
         }
         if (g > maxG) { maxG = g; }
-        if (g > gameMaxG) { gameMaxG = g; }
-        if (g > secPeakG) { secPeakG = g; }
+    }
+
+    // Play resumed: hits in the last RESUME_WINDOW_S belong to the new game, older ones were
+    // bumps during the break.
+    function creditBreakHits() {
+        var now = (sampleIdx * 1000) / SAMPLE_RATE;
+        for (var i = 0; i < breakHits.size(); i++) {
+            var h = breakHits[i];
+            if (now - h[0] <= RESUME_WINDOW_S * 1000) {
+                addHit(h[1], h[2]);
+            }
+        }
+        breakHits = [];
     }
 
     function calcRmssd() {
@@ -404,7 +441,6 @@ class Tracker {
     function writeLapFields() {
         fLapHits.setData(gameHits);
         fLapWork.setData(gameWorkS);
-        fLapMaxG.setData(gameMaxG);
         fLapHard.setData(gameHardHits);
     }
 
@@ -414,9 +450,107 @@ class Tracker {
         fRestS.setData(restS);
         var tot = workS + restS;
         fWorkPct.setData(tot > 0 ? (workS * 100) / tot : 0);
-        fMaxG.setData(maxG);
         fHard.setData(hardHits);
         fGames.setData(game);
+    }
+
+    // ---- guided calibration ----
+    function calibrating() {
+        return cal != null && cal.active();
+    }
+
+    // activity time: stands still while paused
+    function nowMs() {
+        var ai = Activity.getActivityInfo();
+        return (ai != null && ai.timerTime != null) ? ai.timerTime : 0;
+    }
+
+    function startCal(now) {
+        closeHit();
+        cal = new Calibration(now);
+        buzz(1);
+        WatchUi.requestUpdate();
+    }
+
+    // once a second from the screen timer and the sensor callback
+    function calTick() {
+        if (cal != null && state == RECORDING) {
+            calEvent(cal.tick(nowMs()));
+        }
+    }
+
+    function calPress(now) {
+        if (cal != null) {
+            closeHitIfCal();
+            calEvent(cal.press(now));
+        }
+    }
+
+    function calRedo(now) {
+        if (calibrating()) {
+            cal.redo(now);
+            buzz(1);
+        }
+    }
+
+    function calSkip(now) {
+        if (calibrating()) {
+            calEvent(cal.skip(now));
+        }
+    }
+
+    function calEnd(now) {
+        if (calibrating()) {
+            calEvent(cal.toResults(now));
+        }
+    }
+
+    // a hit still open when the step ends belongs to that step
+    function closeHitIfCal() {
+        if (calibrating()) {
+            closeHit();
+        }
+    }
+
+    function calEvent(ev) {
+        if (ev == Calibration.EV_GO) {
+            buzz(2);
+        } else if (ev == Calibration.EV_NEXT) {
+            buzz(1);
+        } else if (ev == Calibration.EV_FINISHED) {
+            // back to normal counting right away; the results screen is only a display.
+            // The game clock skips the calibration time.
+            gameStartMs += cal.phaseMs - cal.startMs;
+            buzz(3);
+        } else if (ev == Calibration.EV_CLOSE) {
+            cal = null;
+        }
+        if (ev != Calibration.EV_NONE) {
+            WatchUi.requestUpdate();
+        }
+    }
+
+    // 1 short = next step coming, 1 long = GO, 3 short = calibration over. Also wakes the screen.
+    function buzz(kind) {
+        if (Attention has :vibrate) {
+            var p = [];
+            if (kind == 2) {
+                p.add(new Attention.VibeProfile(100, 700));
+            } else {
+                for (var i = 0; i < kind; i++) {
+                    p.add(new Attention.VibeProfile(70, 200));
+                    p.add(new Attention.VibeProfile(0, 150));
+                }
+            }
+            Attention.vibrate(p);
+        }
+        if (Attention has :backlight) {
+            try {
+                Attention.backlight(true);
+            } catch (e) {
+                // AMOLED screens refuse if it's been on too long; the buzz is enough
+            }
+        }
     }
 
     // Close the current game as a lap and start the next one.
@@ -432,12 +566,12 @@ class Tracker {
         game++;
         gameHits = 0;
         gameHardHits = 0;
-        gameMaxG = 0.0;
         gameWorkS = 0;
         gameStartSec = secIdx;
         var ai = Activity.getActivityInfo();
         gameStartMs = (ai != null && ai.timerTime != null) ? ai.timerTime : 0;
         pendingSplit = false;
+        creditBreakHits();
         flashText = "GAME " + game;
         flashUntilMs = System.getTimer() + 3000;
         vibe(manual ? 400 : 250);
