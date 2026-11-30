@@ -42,7 +42,11 @@ class Tracker {
     const BREAK_WINDOW_S = 120;
     const BREAK_MAX_ACTIVE_S = 14;
     const RESUME_WINDOW_S = 30;      // play resumed = this many active seconds...
-    const RESUME_ACTIVE_S = 5;       // ...within the last RESUME_WINDOW_S
+    // 2026-11-28: 5 made a 2.3 s Game 8 while walking off before Save. Replayed (100-sample
+    // chunks, reproduces the app's splits exactly): 8 drops that split and keeps every real
+    // break on 11-21, 11-23 and 11-28; splits land 0-2 min later (hits in the last 30 s still
+    // go to the new game).
+    const RESUME_ACTIVE_S = 8;       // ...within the last RESUME_WINDOW_S
     const MIN_GAME_WORK_S = 240;     // a game needs at least this much work before auto split
     const USE_SPO2 = true;           // try to read Pulse Ox during play
     const BEAT_GAP_S = 5;            // no beats for this long = start HRV over (don't show a frozen value)

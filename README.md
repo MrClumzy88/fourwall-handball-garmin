@@ -52,6 +52,9 @@ catches, bounces, right throws, right hits, serve, clap, fix gloves, rally alone
   - v0.3.0: live gyro removed (raw gyro still saved). Hard hit = >= 10 g and >= 7 samples above 6 g; replay 256/78 vs 256/82 (11-21), 178/77 vs 177/75 (11-23). Hits during a detected break don't count unless play resumes within 30 s; with both changes 253/78 and 172/77. HRV shows "--" after 5 s without beats. FIT: game_max_hit (7) replaced by beats per second (new id 18) so the next session shows whether HRV data is arriving.
   - Not verified: that removing the gyro brings heart beats back. Heart rate was far lower than 11-21; Kevin confirmed it was easy play, so the reading is fine.
 - 2026-11-24: v0.4.0 adds guided calibration. FIT: max_hit (13) replaced by cal_step (19), the 16-field limit is full.
+- 2026-11-28 session (114 min): auto split 7 times (29.2, 39.9, 54.6, 71.7, 81.6, 94.5, 114.4). The last made a 2.3 s "Game 8" from walking off before Save.
+  - v0.4.1 (2026-11-30): play-resumed needs 8 active s in 30 s (was 5). Replay in 100-sample chunks reproduces the app's splits exactly. With 8: 11-28 loses only the bogus 114.4 split; 11-21 (15.7, 31.3, 44.0, 71.6) and 11-23 keep every break. Splits land 0-2 min later. The change was drafted by Google's agent; checked by replay before shipping.
+  - Not verified on the watch yet.
 
 ## Later
 - Detect right-hand hits from left-wrist body motion (needs a labeled drill session: ~20 counted right-hand hits).

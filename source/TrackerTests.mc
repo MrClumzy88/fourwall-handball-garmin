@@ -229,6 +229,18 @@ function strayMovementAfterBreakDoesNotSplitYet(logger as Logger) as Boolean {
 }
 
 (:test)
+function briefWalkOffAfterBreakDoesNotSplit(logger as Logger) as Boolean {
+    // 2026-11-28: 5 active seconds + bumps while walking off before Save made a 2.3 s Game 8
+    var t = makeTracker();
+    feedMany(t, 320, true);
+    feedMany(t, 130, false);
+    feed(t, true, [40], 10000, null);
+    feedMany(t, 4, true);
+    logger.debug("game=" + t.game + " hits=" + t.hits);
+    return t.game == 1 && t.hits == 0;
+}
+
+(:test)
 function shortRestDoesNotSplit(logger as Logger) as Boolean {
     var t = makeTracker();
     feedMany(t, 320, true);
