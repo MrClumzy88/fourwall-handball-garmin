@@ -81,9 +81,48 @@ class HandballView extends WatchUi.View {
             } else {
                 drawCalResults(dc, cx);
             }
+        } else if (t.asking(t.nowMs())) {
+            drawAsk(dc, cx);
         } else {
             drawLive(dc, cx);
         }
+    }
+
+    // "New game?" after a bottom press right after an auto split. Answers sit next to their
+    // buttons (top right = yes, bottom right = no); solid vs outline pill, never color alone.
+    function drawAsk(dc, cx) {
+        vc(dc, cx, 38, Graphics.FONT_MEDIUM, clock());
+        dc.setColor(BLUE, Graphics.COLOR_TRANSPARENT);
+        dc.drawLine(100, 66, cx * 2 - 100, 66);
+        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+        pill(dc, 318, 128, 0, 34, "YES", true);
+        pill(dc, 318, 288, 0, 34, "NO", false);
+        lab(dc, cx - 30, 176, "GAME " + t.game + " ALREADY");
+        lab(dc, cx - 30, 200, "STARTED ON ITS OWN");
+        vc(dc, cx - 30, 240, Graphics.FONT_MEDIUM, "New game?");
+        lab(dc, cx, 362, "NO ANSWER = NO");
+    }
+
+    // rounded label centered on (x, y). solid = filled blue, black text ("go", "yes", WORK);
+    // outline = blue border, white text ("wait", "no", REST): shape + word, never color alone.
+    // pw = 0: as wide as the text plus padding.
+    function pill(dc, x, y, pw, ph, text, solid) {
+        var f = Graphics.FONT_XTINY;
+        if (pw == 0) {
+            pw = dc.getTextWidthInPixels(text, f) + 36;
+        }
+        dc.setColor(BLUE, Graphics.COLOR_TRANSPARENT);
+        if (solid) {
+            dc.fillRoundedRectangle(x - pw / 2, y - ph / 2, pw, ph, ph / 2);
+            dc.setColor(Graphics.COLOR_BLACK, Graphics.COLOR_TRANSPARENT);
+        } else {
+            dc.setPenWidth(2);
+            dc.drawRoundedRectangle(x - pw / 2, y - ph / 2, pw, ph, ph / 2);
+            dc.setPenWidth(1);
+            dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+        }
+        vc(dc, x, y, f, text);
+        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
     }
 
     // one calibration step: who / what / how many, then countdown, timer or hits seen
@@ -118,9 +157,9 @@ class HandballView extends WatchUi.View {
 
         // bottom pill, same idea as WORK/REST: solid = go, outline = wait
         if (ready) {
-            pill(dc, cx, "WAIT", false);
+            pill(dc, cx, 372, 0, 30, "WAIT", false);
         } else {
-            pill(dc, cx, c.isTimed() ? "GO" : "PRESS = DONE", true);
+            pill(dc, cx, 372, 0, 30, c.isTimed() ? "GO" : "PRESS = DONE", true);
         }
     }
 
@@ -153,24 +192,6 @@ class HandballView extends WatchUi.View {
         dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
     }
 
-    function pill(dc, cx, text, solid) {
-        var f = Graphics.FONT_XTINY;
-        var ph = 30;
-        var pw = dc.getTextWidthInPixels(text, f) + 36;
-        dc.setColor(BLUE, Graphics.COLOR_TRANSPARENT);
-        if (solid) {
-            dc.fillRoundedRectangle(cx - pw / 2, 372 - ph / 2, pw, ph, ph / 2);
-            dc.setColor(Graphics.COLOR_BLACK, Graphics.COLOR_TRANSPARENT);
-        } else {
-            dc.setPenWidth(2);
-            dc.drawRoundedRectangle(cx - pw / 2, 372 - ph / 2, pw, ph, ph / 2);
-            dc.setPenWidth(1);
-            dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-        }
-        vc(dc, cx, 372, f, text);
-        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-    }
-
     function drawIdle(dc, cx) {
         var info = Sensor.getInfo();
         var hr = (info != null && info.heartRate != null) ? info.heartRate.toString() : "--";
@@ -196,7 +217,6 @@ class HandballView extends WatchUi.View {
         if (gameMs < 0) { gameMs = 0; }
         var sp = t.spo2 > 0 ? t.spo2.toString() : "--";
         var w = cx * 2;
-        var lbl = Graphics.FONT_XTINY;
         var num = Graphics.FONT_NUMBER_MILD;
         var lx = cx - 92;   // left cell center
         var rx = cx + 92;   // right cell center
@@ -248,13 +268,14 @@ class HandballView extends WatchUi.View {
             var tot = t.workS + t.restS;
             lab(dc, lx, 204, "WORK %");
             vc(dc, lx, 242, num, tot > 0 ? ((t.workS * 100) / tot).toString() : "--");
-            // minutes: h:mm:ss is too wide for a cell once past an hour
-            lab(dc, rx, 204, "WORK MIN");
-            vc(dc, rx, 242, num, (t.workS / 60).toString());
+            // WORK MIN made way for HR RECOVERY (2026-12-11); work time is still in the FIT file
+            lab(dc, rx, 204, "CALORIES");
+            vc(dc, rx, 242, num, (ai != null && ai.calories != null) ? ai.calories.toString() : "--");
             lab(dc, lx, 294, "HRV MS");
             vc(dc, lx, 332, num, t.rmssd > 0 ? t.rmssd.toString() : "--");
-            lab(dc, rx, 294, "CALORIES");
-            vc(dc, rx, 332, num, (ai != null && ai.calories != null) ? ai.calories.toString() : "--");
+            // heart-rate drop in the first minute of the last game break (bpm)
+            lab(dc, rx, 294, "HR RECOVERY");
+            vc(dc, rx, 332, num, t.lastRec > 0 ? t.lastRec.toString() : "--");
         } else {
             // main: game time | total time, pulse ox | hits
             gameLab(dc, lx, 204, "");
@@ -268,23 +289,8 @@ class HandballView extends WatchUi.View {
         }
         drawPageDots(dc);
 
-        // bottom: WORK = solid blue pill, REST = outlined pill (shape + word, not just color)
-        var pw = 96;
-        var ph = 30;
-        if (t.working) {
-            dc.setColor(BLUE, Graphics.COLOR_TRANSPARENT);
-            dc.fillRoundedRectangle(cx - pw / 2, 384 - ph / 2, pw, ph, ph / 2);
-            dc.setColor(Graphics.COLOR_BLACK, Graphics.COLOR_TRANSPARENT);
-            vc(dc, cx, 384, Graphics.FONT_XTINY, "WORK");
-        } else {
-            dc.setColor(BLUE, Graphics.COLOR_TRANSPARENT);
-            dc.setPenWidth(2);
-            dc.drawRoundedRectangle(cx - pw / 2, 384 - ph / 2, pw, ph, ph / 2);
-            dc.setPenWidth(1);
-            dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-            vc(dc, cx, 384, Graphics.FONT_XTINY, "REST");
-        }
-        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+        // bottom: WORK = solid pill, REST = outlined pill; same width so it doesn't jump
+        pill(dc, cx, 384, 96, 30, t.working ? "WORK" : "REST", t.working);
     }
 
     // swipe up = next page, swipe down = previous (wraps around)
@@ -359,7 +365,6 @@ class HandballView extends WatchUi.View {
         var tot = t.workS + t.restS;
         var pct = tot > 0 ? (t.workS * 100) / tot : 0;
         var w = cx * 2;
-        var lbl = Graphics.FONT_XTINY;
         var num = Graphics.FONT_NUMBER_MILD;
         var lx = cx - 92;
         var rx = cx + 92;
@@ -394,10 +399,6 @@ class HandballView extends WatchUi.View {
         vc(dc, rx, 316, num, t.hardHits.toString());
 
         lab(dc, cx, 374, "WORK " + pct + "%   GAMES " + t.game);
-    }
-
-    function center(dc, cx, y, font, text) {
-        dc.drawText(cx, y, font, text, Graphics.TEXT_JUSTIFY_CENTER);
     }
 
     function val(v) {

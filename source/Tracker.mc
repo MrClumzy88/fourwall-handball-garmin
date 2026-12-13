@@ -47,9 +47,44 @@ class Tracker {
     // break on 11-21, 11-23 and 11-28; splits land 0-2 min later (hits in the last 30 s still
     // go to the new game).
     const RESUME_ACTIVE_S = 8;       // ...within the last RESUME_WINDOW_S
+    // 2026-12-05 and 2026-12-12: a 15 s burst of hitting 2 min into a long break passed "play
+    // resumed" and split; nothing followed (1 active second in the next 2 min), so the break
+    // became a fake game and the real restart couldn't split (too little work). So a resume is
+    // only kept once play goes on: after the burst that triggered it ends (3 quiet seconds),
+    // 4 more active seconds, or 12 in all (nonstop play), within 2 min. Otherwise the break
+    // continues. Replayed on all 7 sessions: both false splits gone, every real split kept;
+    // real restarts confirm 7-74 s later (median ~27 s) with >= 8 active s vs 1 for the bursts.
+    // The lap starts when confirmed; the game clock, work and hits count from the resume.
+    const CONFIRM_QUIET_S = 3;
+    const CONFIRM_ACTIVE_S = 4;
+    const CONFIRM_ALL_ACTIVE_S = 12;
+    const CONFIRM_WINDOW_S = 120;
     const MIN_GAME_WORK_S = 240;     // a game needs at least this much work before auto split
+    // 2026-12-12: two ~6 min games (162 and 189 s work) never split. A near-total rest (at most
+    // 3 active seconds in 2 min) after 2 min of work is a break too. Replayed: finds the clear
+    // one (12:01, HR 143 -> 91), moves 11-28's 55.0 split back to the real restart at 52.5,
+    // nothing else changes. 7 active / 60 s work started splitting warm-ups and lulls.
+    const DEEP_BREAK_MAX_ACTIVE_S = 3;
+    const DEEP_MIN_GAME_WORK_S = 120;
+    // 2026-11-30: Kevin pressed "next game" 54 s after an auto split (missed the buzz) and got a
+    // 0.9 min extra game; 11-23 had the same. A press this soon after an AUTO split asks
+    // "new game?" first: top = yes, bottom = no, no answer = no.
+    const ASK_AFTER_AUTO_S = 180;
+    const ASK_SHOW_S = 10;
     const USE_SPO2 = true;           // try to read Pulse Ox during play
     const BEAT_GAP_S = 5;            // no beats for this long = start HRV over (don't show a frozen value)
+    // Heart-rate recovery (2026-12-11; wrist beats for HRV rarely arrive, plain HR always does)
+    // = peak HR around the moment play stops minus HR one minute later, in bpm. Measured after
+    // every pause but only KEPT for the break that ends a game (auto break, button, or Save):
+    // replayed, 1-min lulls between rallies are common and noisy (-19..+34), game breaks 31-42.
+    // Within one break the biggest drop is kept (v0.6.0): a burst of hitting in the break would
+    // otherwise overwrite the game's 23 with ~0 (12-12), and the game's real end gives the
+    // biggest drop (12-05: 6 then 17 as play petered out).
+    // "Play" = an active second in a dense burst, so one stray movement in the break doesn't count.
+    const REC_S = 60;                // measure this long after the last play second
+    const REC_PEAK_S = 10;           // peak = highest HR within this many s either side of it
+    const REC_PLAY_WINDOW_S = 10;    // play second = active, with at least...
+    const REC_PLAY_ACTIVE_S = 4;     // ...this many active seconds in the last REC_PLAY_WINDOW_S
 
     // ---- states ----
     enum { IDLE, RECORDING, PAUSED, DONE }
@@ -60,8 +95,8 @@ class Tracker {
 
     // FIT fields
     var fHitG, fMotion, fWorking, fHrv, fSpo2, fBeats, fCal;
-    var fLapHits, fLapWork, fLapHard;
-    var fHits, fWorkS, fRestS, fWorkPct, fHard, fGames;
+    var fLapHits, fLapWork, fLapHard, fLapRec;
+    var fHits, fWorkS, fWorkPct, fHard, fGames;
 
     // running totals
     var hits = 0;
@@ -73,11 +108,27 @@ class Tracker {
     var gameHits = 0;
     var gameHardHits = 0;
     var gameWorkS = 0;
-    var gameStartSec = 0;
     var gameStartMs = 0;    // activity timer (ms) when this game started
     var pendingSplit = false;
+    // play resumed after a break, waiting to see it go on (confirmSec = -1: not waiting)
+    var confirmSec = -1;
+    var confirmMs = 0;          // activity time when play resumed: the new game's start
+    var confirmHitMs = 0;       // sample time then: hits from RESUME_WINDOW_S before it count
+    var confirmQuiet = 0;       // quiet seconds in a row since (until CONFIRM_QUIET_S)
+    var confirmAfter = 0;       // active seconds after those quiet seconds
+    var confirmAll = 0;         // active seconds since play resumed
+    var confirmWork = 0;        // work seconds since play resumed (go to the new game)
+    var lastSplitAuto = false;  // was the last game split automatic?
+    var askUntilMs = -1;        // "new game?" popup shown until this activity time (ms)
     // 1 = active second; ring buffer over the last BREAK_WINDOW_S seconds
     var actRing = null;
+    var hrRing = null;      // heart rate for the same seconds (0 = no reading)
+    var lastPlaySec = -1000;
+    var recVal = -1;        // last measurement (bpm), -1 = none / no heart rate
+    var recFor = -1;        // the play second it was measured from (-1 = used up)
+    var lastRec = 0;        // shown on screen: last game's recovery, 0 = none yet
+    var gameRec = 0;        // this game's recovery, written to its lap (0 = not measured)
+    var recKept = false;    // gameRec holds a measurement (it can be 0)
     var actPos = 0;
     var actCount = 0;
     var working = false;
@@ -117,8 +168,10 @@ class Tracker {
 
     function initialize() {
         actRing = new [BREAK_WINDOW_S];
+        hrRing = new [BREAK_WINDOW_S];
         for (var i = 0; i < BREAK_WINDOW_S; i++) {
             actRing[i] = 0;
+            hrRing[i] = 0;
         }
         try {
             if (USE_SPO2) {
@@ -213,7 +266,9 @@ class Tracker {
 
         fHits     = session.createField("total_hits",   9, U16, {:mesgType => S, :units => "hits"});
         fWorkS    = session.createField("work_time",   10, U32, {:mesgType => S, :units => "s"});
-        fRestS    = session.createField("rest_time",   11, U32, {:mesgType => S, :units => "s"});
+        // id 11 (rest_time) retired 2026-12-11: rest = total time - work. Its slot went to
+        // game_recovery (new id 20, lap): heart-rate drop in the first minute of the break.
+        fLapRec   = session.createField("game_recovery", 20, U8, {:mesgType => L, :units => "bpm"});
         fWorkPct  = session.createField("work_pct",    12, U8,  {:mesgType => S, :units => "%"});
         // id 13 (max_hit) retired 2026-11-24 for "cal_step" (16 fields is the limit)
         fHard     = session.createField("hard_hits",   17, U16, {:mesgType => S, :units => "hits"});
@@ -233,15 +288,16 @@ class Tracker {
         if (info has :oxygenSaturation && info.oxygenSaturation != null) {
             sp = info.oxygenSaturation;
         }
+        var bpm = (info != null && info.heartRate != null) ? info.heartRate : 0;
         processSecond(
             a != null ? a.x : null, a != null ? a.y : null, a != null ? a.z : null,
             hr != null ? hr.heartBeatIntervals : null,
-            sp);
+            sp, bpm);
         WatchUi.requestUpdate();
     }
 
     // The core logic for one second of data. Separate so tests can feed fake data.
-    function processSecond(xs, ys, zs, ib, sp) {
+    function processSecond(xs, ys, zs, ib, sp, bpm) {
         secIdx++;
         secPeakG = 0.0;
 
@@ -307,23 +363,62 @@ class Tracker {
         }
         actCount += (active ? 1 : 0) - actRing[actPos];
         actRing[actPos] = active ? 1 : 0;
+        hrRing[actPos] = (bpm != null && bpm > 0) ? bpm : 0;
         actPos = (actPos + 1) % BREAK_WINDOW_S;
 
-        // game break: the last 2 min were nearly all rest. Split once play has really
-        // resumed (not on one stray movement), so recording never stops.
-        if (pendingSplit) {
-            if (recentActive(RESUME_WINDOW_S) >= RESUME_ACTIVE_S) {
-                nextGame(false);
+        // heart-rate recovery: one minute after the last burst of play
+        if (active && recentActive(REC_PLAY_WINDOW_S) >= REC_PLAY_ACTIVE_S) {
+            lastPlaySec = secIdx;
+        }
+        if (secIdx - lastPlaySec == REC_S) {
+            measureRecovery();
+            if (pendingSplit) {
+                takeRecovery();     // already on a game break: this is its recovery
             }
-        } else if (secIdx >= BREAK_WINDOW_S && actCount <= BREAK_MAX_ACTIVE_S
-                   && gameWorkS >= MIN_GAME_WORK_S) {
+        }
+
+        // game break: the last 2 min were nearly all rest. Split once play has really
+        // resumed (not on one stray movement or one burst), so recording never stops.
+        if (pendingSplit) {
+            if (confirmSec < 0) {
+                if (recentActive(RESUME_WINDOW_S) >= RESUME_ACTIVE_S) {
+                    confirmSec = secIdx;
+                    confirmMs = nowMs();
+                    confirmHitMs = (sampleIdx * 1000) / SAMPLE_RATE;
+                    confirmQuiet = 0;
+                    confirmAfter = 0;
+                    confirmAll = 0;
+                    confirmWork = 0;
+                }
+            } else {
+                if (confirmQuiet < CONFIRM_QUIET_S) {
+                    confirmQuiet = active ? 0 : confirmQuiet + 1;
+                } else if (active) {
+                    confirmAfter++;
+                }
+                if (active) {
+                    confirmAll++;
+                }
+                if (confirmAfter >= CONFIRM_ACTIVE_S || confirmAll >= CONFIRM_ALL_ACTIVE_S) {
+                    nextGame(false);
+                } else if (secIdx - confirmSec >= CONFIRM_WINDOW_S) {
+                    confirmSec = -1;    // just a burst: still on the break
+                }
+            }
+        } else if (secIdx >= BREAK_WINDOW_S
+                   && ((actCount <= BREAK_MAX_ACTIVE_S && gameWorkS >= MIN_GAME_WORK_S)
+                       || (actCount <= DEEP_BREAK_MAX_ACTIVE_S && gameWorkS >= DEEP_MIN_GAME_WORK_S))) {
             pendingSplit = true;
+            takeRecovery();
         }
 
         working = (secIdx - lastActiveSec) < WORK_HOLD_S;
         if (working) {
             workS++;
             gameWorkS++;
+            if (confirmSec >= 0) {
+                confirmWork++;
+            }
         } else {
             restS++;
         }
@@ -342,6 +437,41 @@ class Tracker {
             fCal.setData(cal != null ? cal.label() : 0);
             writeLapFields();
             writeSessionFields();
+        }
+    }
+
+    // heart rate k seconds ago (0 = this second, k < BREAK_WINDOW_S); 0 = no reading
+    function hrAgo(k) {
+        return hrRing[(actPos - 1 - k + 2 * BREAK_WINDOW_S) % BREAK_WINDOW_S];
+    }
+
+    // Called REC_S after the last play second: peak HR around it minus HR now.
+    function measureRecovery() {
+        var peak = 0;
+        for (var k = REC_S - REC_PEAK_S; k <= REC_S + REC_PEAK_S; k++) {
+            var h = hrAgo(k);
+            if (h > peak) { peak = h; }
+        }
+        var now = hrAgo(0);
+        recFor = lastPlaySec;
+        if (peak > 0 && now > 0) {
+            recVal = peak > now ? peak - now : 0;
+        } else {
+            recVal = -1;
+        }
+    }
+
+    // Keep the measurement as this game's recovery, if it belongs to the latest pause in play
+    // and is the biggest drop of this break.
+    function takeRecovery() {
+        if (recFor >= 0 && recFor == lastPlaySec && recVal >= 0) {
+            if (recKept && recVal <= gameRec) {
+                return;
+            }
+            recKept = true;
+            gameRec = recVal;
+            lastRec = recVal;
+            recFor = -1;
         }
     }
 
@@ -412,13 +542,12 @@ class Tracker {
         if (g > maxG) { maxG = g; }
     }
 
-    // Play resumed: hits in the last RESUME_WINDOW_S belong to the new game, older ones were
-    // bumps during the break.
-    function creditBreakHits() {
-        var now = (sampleIdx * 1000) / SAMPLE_RATE;
+    // Play resumed at fromMs (sample time): hits from RESUME_WINDOW_S before it on belong to the
+    // new game, older ones were bumps during the break.
+    function creditBreakHits(fromMs) {
         for (var i = 0; i < breakHits.size(); i++) {
             var h = breakHits[i];
-            if (now - h[0] <= RESUME_WINDOW_S * 1000) {
+            if (fromMs - h[0] <= RESUME_WINDOW_S * 1000) {
                 addHit(h[1], h[2]);
             }
         }
@@ -446,12 +575,12 @@ class Tracker {
         fLapHits.setData(gameHits);
         fLapWork.setData(gameWorkS);
         fLapHard.setData(gameHardHits);
+        fLapRec.setData(gameRec > 255 ? 255 : gameRec);
     }
 
     function writeSessionFields() {
         fHits.setData(hits);
         fWorkS.setData(workS);
-        fRestS.setData(restS);
         var tot = workS + restS;
         fWorkPct.setData(tot > 0 ? (workS * 100) / tot : 0);
         fHard.setData(hardHits);
@@ -471,6 +600,7 @@ class Tracker {
 
     function startCal(now) {
         closeHit();
+        lastPlaySec = -1000;    // the HR ring stops during calibration: no recovery across it
         cal = new Calibration(now);
         buzz(1);
         WatchUi.requestUpdate();
@@ -557,12 +687,23 @@ class Tracker {
         }
     }
 
-    // Close the current game as a lap and start the next one.
+    // Close the current game as a lap and start the next one. While a resume is waiting to be
+    // confirmed (auto, or the button pressed then), the new game starts where play resumed.
     function nextGame(manual) {
         if (state != RECORDING) {
             return;
         }
         closeHit();
+        takeRecovery();     // button pressed during the break, after the minute was measured
+        var startMs = nowMs();
+        var fromMs = (sampleIdx * 1000) / SAMPLE_RATE;
+        var carryWork = 0;
+        if (confirmSec >= 0) {
+            startMs = confirmMs;
+            fromMs = confirmHitMs;
+            carryWork = confirmWork;
+            gameWorkS -= confirmWork;
+        }
         if (session != null) {
             writeLapFields();
             session.addLap();
@@ -570,15 +711,45 @@ class Tracker {
         game++;
         gameHits = 0;
         gameHardHits = 0;
-        gameWorkS = 0;
-        gameStartSec = secIdx;
-        var ai = Activity.getActivityInfo();
-        gameStartMs = (ai != null && ai.timerTime != null) ? ai.timerTime : 0;
+        gameWorkS = carryWork;
+        gameRec = 0;
+        recKept = false;
+        gameStartMs = startMs;
         pendingSplit = false;
-        creditBreakHits();
+        confirmSec = -1;
+        lastSplitAuto = !manual;
+        askUntilMs = -1;
+        creditBreakHits(fromMs);
         flashText = "GAME " + game;
         flashUntilMs = System.getTimer() + 3000;
         vibe(manual ? 400 : 250);
+        WatchUi.requestUpdate();
+    }
+
+    // Bottom button during play. Right after an auto split, ask before adding another game.
+    function gamePress(now) {
+        if (asking(now)) {
+            askNo();
+        } else if (lastSplitAuto && now - gameStartMs < ASK_AFTER_AUTO_S * 1000) {
+            askUntilMs = now + ASK_SHOW_S * 1000;
+            vibe(150);
+            WatchUi.requestUpdate();
+        } else {
+            nextGame(true);
+        }
+    }
+
+    function asking(now) {
+        return state == RECORDING && now < askUntilMs;
+    }
+
+    function askYes() {
+        askUntilMs = -1;
+        nextGame(true);
+    }
+
+    function askNo() {
+        askUntilMs = -1;
         WatchUi.requestUpdate();
     }
 
@@ -587,6 +758,7 @@ class Tracker {
             return;
         }
         closeHit();
+        takeRecovery();     // the last game's: rested a minute before Save
         writeLapFields();
         writeSessionFields();
         var ai = Activity.getActivityInfo();

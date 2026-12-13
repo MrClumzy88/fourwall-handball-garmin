@@ -7,6 +7,7 @@ import Toybox.WatchUi;
 // can change what's shown, never the recording.
 //   Top button:    start  /  pause (opens menu)
 //   Bottom button: next game while playing; "done" while calibrating; exit when idle or done
+//   "New game?" popup (bottom pressed soon after an auto split): top = yes, bottom = no
 class HandballDelegate extends WatchUi.InputDelegate {
     var t;
     var v;
@@ -20,7 +21,9 @@ class HandballDelegate extends WatchUi.InputDelegate {
     function onKey(evt) {
         var k = evt.getKey();
         if (k == WatchUi.KEY_ENTER) {
-            if (t.state == Tracker.IDLE) {
+            if (t.asking(t.nowMs())) {
+                t.askYes();     // "new game?" popup: top = yes
+            } else if (t.state == Tracker.IDLE) {
                 t.start();
             } else if (t.state == Tracker.RECORDING) {
                 t.pause();
@@ -37,7 +40,7 @@ class HandballDelegate extends WatchUi.InputDelegate {
                 if (t.cal != null) {
                     t.calPress(t.nowMs());
                 } else {
-                    t.nextGame(true);
+                    t.gamePress(t.nowMs());   // may ask "new game?" first
                 }
                 return true;
             }
@@ -71,12 +74,11 @@ class HandballDelegate extends WatchUi.InputDelegate {
             menu.addItem(new WatchUi.MenuItem("Redo step", null, :calRedo, null));
             menu.addItem(new WatchUi.MenuItem("Skip step", null, :calSkip, null));
             menu.addItem(new WatchUi.MenuItem("End calibrate", null, :calEnd, null));
-            WatchUi.pushView(menu, new PauseMenuDelegate(t), WatchUi.SLIDE_UP);
-            return;
+        } else {
+            menu.addItem(new WatchUi.MenuItem("Save", null, :save, null));
+            menu.addItem(new WatchUi.MenuItem("Discard", null, :discard, null));
+            menu.addItem(new WatchUi.MenuItem("Calibrate", null, :calibrate, null));
         }
-        menu.addItem(new WatchUi.MenuItem("Save", null, :save, null));
-        menu.addItem(new WatchUi.MenuItem("Discard", null, :discard, null));
-        menu.addItem(new WatchUi.MenuItem("Calibrate", null, :calibrate, null));
         WatchUi.pushView(menu, new PauseMenuDelegate(t), WatchUi.SLIDE_UP);
     }
 }
@@ -91,33 +93,28 @@ class PauseMenuDelegate extends WatchUi.Menu2InputDelegate {
 
     function onSelect(item) {
         var id = item.getId();
-        if (id == :resume) {
-            WatchUi.popView(WatchUi.SLIDE_DOWN);
-            t.start();
-        } else if (id == :calibrate) {
-            WatchUi.popView(WatchUi.SLIDE_DOWN);
-            t.start();
-            t.startCal(t.nowMs());
-        } else if (id == :calRedo) {
-            WatchUi.popView(WatchUi.SLIDE_DOWN);
-            t.start();
-            t.calRedo(t.nowMs());
-        } else if (id == :calSkip) {
-            WatchUi.popView(WatchUi.SLIDE_DOWN);
-            t.start();
-            t.calSkip(t.nowMs());
-        } else if (id == :calEnd) {
-            WatchUi.popView(WatchUi.SLIDE_DOWN);
-            t.start();
-            t.calEnd(t.nowMs());
-        } else if (id == :save) {
-            WatchUi.popView(WatchUi.SLIDE_DOWN);
-            t.save();
-        } else if (id == :discard) {
+        if (id == :discard) {
             WatchUi.pushView(
                 new WatchUi.Confirmation("Discard activity?"),
                 new DiscardDelegate(t),
                 WatchUi.SLIDE_UP);
+            return;
+        }
+        WatchUi.popView(WatchUi.SLIDE_DOWN);
+        if (id == :save) {
+            t.save();
+            return;
+        }
+        t.start();      // every other item resumes play first
+        var now = t.nowMs();
+        if (id == :calibrate) {
+            t.startCal(now);
+        } else if (id == :calRedo) {
+            t.calRedo(now);
+        } else if (id == :calSkip) {
+            t.calSkip(now);
+        } else if (id == :calEnd) {
+            t.calEnd(now);
         }
     }
 

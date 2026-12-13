@@ -30,7 +30,16 @@ function second(moving, spikesAt, spikeMg) {
 
 function feed(t, moving, spikesAt, spikeMg, ib) {
     var s = second(moving, spikesAt, spikeMg);
-    t.processSecond(s[0], s[1], s[2], ib, 0);
+    t.processSecond(s[0], s[1], s[2], ib, 0, 0);
+}
+
+// n seconds moving or still, heart rate going from hrFrom to hrTo in a straight line
+function feedHr(t, n, moving, hrFrom, hrTo) {
+    for (var i = 0; i < n; i++) {
+        var s = second(moving, [], 0);
+        var bpm = n > 1 ? hrFrom + ((hrTo - hrFrom) * i) / (n - 1) : hrTo;
+        t.processSecond(s[0], s[1], s[2], null, 0, bpm);
+    }
 }
 
 function feedMany(t, n, moving) {
@@ -51,7 +60,7 @@ function feedSmoothSwing(t, peakMg, riseSamples) {
         var up = i < riseSamples ? i : 2 * riseSamples - i;
         zs[i] = up > 0 ? 1000 + (up * (peakMg - 1000)) / riseSamples : 1000;
     }
-    t.processSecond(xs, ys, zs, null, 0);
+    t.processSecond(xs, ys, zs, null, 0, 0);
 }
 
 (:test)
@@ -137,7 +146,7 @@ function bumpsDuringBreakAreNotHits(logger as Logger) as Boolean {
     feed(t, false, [40], 10000, null);
     feedMany(t, 60, false);
     var during = t.hits;
-    feedMany(t, 10, true);
+    feedMany(t, 25, true);
     logger.debug("during=" + during + " after=" + t.hits + " game=" + t.game);
     return during == 0 && t.hits == 0 && t.game == 2;
 }
@@ -148,7 +157,7 @@ function hitsAsPlayResumesCountInNewGame(logger as Logger) as Boolean {
     feedMany(t, 320, true);
     feedMany(t, 130, false);
     feed(t, true, [40], 10000, null);      // first rally after the break
-    feedMany(t, 10, true);
+    feedMany(t, 25, true);
     logger.debug("hits=" + t.hits + " gameHits=" + t.gameHits + " game=" + t.game);
     return t.game == 2 && t.hits == 1 && t.gameHits == 1;
 }
@@ -183,7 +192,7 @@ function longRestSplitsGameWhenPlayResumes(logger as Logger) as Boolean {
     feedMany(t, 320, true);
     feedMany(t, 130, false);
     var gameDuringRest = t.game;
-    feedMany(t, 10, true);
+    feedMany(t, 25, true);
     logger.debug("during rest=" + gameDuringRest + " after=" + t.game + " state=" + t.state);
     return gameDuringRest == 1 && t.game == 2 && t.state == Tracker.RECORDING;
 }
@@ -197,7 +206,7 @@ function breakWithOddMovementsStillSplits(logger as Logger) as Boolean {
         feedMany(t, 39, false);
         feedMany(t, 1, true);
     }
-    feedMany(t, 10, true);
+    feedMany(t, 25, true);
     logger.debug("game=" + t.game);
     return t.game == 2;
 }
@@ -223,7 +232,7 @@ function strayMovementAfterBreakDoesNotSplitYet(logger as Logger) as Boolean {
     feedMany(t, 2, true);       // stood up, stretched
     feedMany(t, 20, false);
     var g1 = t.game;
-    feedMany(t, 10, true);      // real play
+    feedMany(t, 25, true);      // real play
     logger.debug("after stray=" + g1 + " after play=" + t.game);
     return g1 == 1 && t.game == 2;
 }
@@ -241,11 +250,86 @@ function briefWalkOffAfterBreakDoesNotSplit(logger as Logger) as Boolean {
 }
 
 (:test)
+function burstInBreakDoesNotSplit(logger as Logger) as Boolean {
+    // 2026-12-12 11:01: 15 s of hitting 2 min into a 25 min break, then nothing
+    var t = makeTracker();
+    feedMany(t, 320, true);
+    feedMany(t, 150, false);
+    feed(t, true, [40], 10000, null);
+    feedMany(t, 12, true);
+    feedMany(t, 120, false);
+    var g1 = t.game;
+    var stillBreak = t.pendingSplit && t.confirmSec < 0;
+    feedMany(t, 25, true);                  // the real restart
+    logger.debug("after burst=" + g1 + " break=" + stillBreak + " after play=" + t.game + " hits=" + t.hits);
+    return g1 == 1 && stillBreak && t.game == 2 && t.hits == 0;
+}
+
+(:test)
+function ralliesAfterBreakSplitOnce(logger as Logger) as Boolean {
+    // rallies of 6 s with 4 s between: resumes in rally 2, kept in rally 3
+    var t = makeTracker();
+    feedMany(t, 320, true);
+    feedMany(t, 150, false);
+    feedMany(t, 6, true);
+    feedMany(t, 4, false);
+    feedMany(t, 6, true);
+    var g1 = t.game;
+    var waiting = t.confirmSec >= 0;
+    feedMany(t, 4, false);
+    feedMany(t, 6, true);
+    feedMany(t, 4, false);
+    logger.debug("g1=" + g1 + " waiting=" + waiting + " game=" + t.game + " work=" + t.gameWorkS);
+    return g1 == 1 && waiting && t.game == 2 && t.gameWorkS > 8 && !t.pendingSplit;
+}
+
+(:test)
+function buttonWhileConfirmingStartsAtResume(logger as Logger) as Boolean {
+    // pressed a few seconds after play resumed: one new game, starting at the resume
+    var t = makeTracker();
+    feedMany(t, 320, true);
+    feedMany(t, 150, false);
+    feedMany(t, 10, true);                  // resumes at the 8th second, not kept yet
+    var oldWork = t.gameWorkS;
+    t.nextGame(true);
+    feedMany(t, 30, true);
+    logger.debug("game=" + t.game + " oldWork=" + oldWork + " work=" + t.gameWorkS);
+    return t.game == 2 && t.gameWorkS == 33 && !t.pendingSplit && t.confirmSec < 0;
+}
+
+(:test)
+function shortGameThenTotalRestSplits(logger as Logger) as Boolean {
+    // 2026-12-12 11:51-11:57: a ~6 min game (189 s work), then 3 min of rest
+    var t = makeTracker();
+    t.nextGame(true);
+    feedMany(t, 150, true);
+    feedMany(t, 130, false);
+    feedMany(t, 25, true);
+    logger.debug("game=" + t.game);
+    return t.game == 3;
+}
+
+(:test)
+function shortGameThenRestlessBreakDoesNotSplit(logger as Logger) as Boolean {
+    // short game + a break with some moving about: not sure enough to split
+    var t = makeTracker();
+    t.nextGame(true);
+    feedMany(t, 150, true);
+    for (var i = 0; i < 7; i++) {
+        feedMany(t, 19, false);
+        feedMany(t, 1, true);
+    }
+    feedMany(t, 25, true);
+    logger.debug("game=" + t.game);
+    return t.game == 2;
+}
+
+(:test)
 function shortRestDoesNotSplit(logger as Logger) as Boolean {
     var t = makeTracker();
     feedMany(t, 320, true);
     feedMany(t, 100, false);
-    feedMany(t, 10, true);
+    feedMany(t, 25, true);
     return t.game == 1;
 }
 
@@ -269,8 +353,133 @@ function noAutoSplitRightAfterManual(logger as Logger) as Boolean {
     t.nextGame(true);
     feedMany(t, 60, true);
     feedMany(t, 150, false);
-    feedMany(t, 10, true);
+    feedMany(t, 25, true);
     return t.game == 2;
+}
+
+// game 1 played, then a real break, then play resumes -> auto split to game 2
+function trackerAfterAutoSplit() {
+    var t = makeTracker();
+    feedMany(t, 320, true);
+    feedMany(t, 150, false);
+    feedMany(t, 25, true);
+    return t;
+}
+
+(:test)
+function pressRightAfterAutoSplitAsks(logger as Logger) as Boolean {
+    var t = trackerAfterAutoSplit();
+    if (t.game != 2) { logger.debug("no auto split, game=" + t.game); return false; }
+    var now = t.gameStartMs + 54000;
+    t.gamePress(now);
+    var asked = t.asking(now) && t.game == 2;
+    t.gamePress(now + 2000);            // bottom again = no
+    return asked && !t.asking(now + 2000) && t.game == 2;
+}
+
+(:test)
+function askYesStartsGame(logger as Logger) as Boolean {
+    var t = trackerAfterAutoSplit();
+    var now = t.gameStartMs + 30000;
+    t.gamePress(now);
+    t.askYes();
+    return t.game == 3 && !t.asking(now);
+}
+
+(:test)
+function askTimesOutAsNo(logger as Logger) as Boolean {
+    var t = trackerAfterAutoSplit();
+    var now = t.gameStartMs + 30000;
+    t.gamePress(now);
+    return t.asking(now + 9000) && !t.asking(now + 11000) && t.game == 2;
+}
+
+(:test)
+function pressLongAfterAutoSplitSplits(logger as Logger) as Boolean {
+    var t = trackerAfterAutoSplit();
+    t.gamePress(t.gameStartMs + 181000);
+    return t.game == 3;
+}
+
+(:test)
+function pressAfterManualSplitNeverAsks(logger as Logger) as Boolean {
+    var t = makeTracker();
+    t.nextGame(true);
+    t.gamePress(t.gameStartMs + 5000);
+    return t.game == 3;
+}
+
+// ---- heart-rate recovery ----
+
+(:test)
+function recoveryKeptForGameBreak(logger as Logger) as Boolean {
+    var t = makeTracker();
+    feedHr(t, 320, true, 160, 160);
+    feedHr(t, 60, false, 158, 130);     // 60th still second = 1 min after play: 130
+    var before = t.lastRec;             // measured, but not a game break yet
+    feedHr(t, 70, false, 130, 125);     // break confirmed
+    var inBreak = t.gameRec;
+    feedHr(t, 25, true, 140, 140);      // play resumes: game 2
+    logger.debug("before=" + before + " inBreak=" + inBreak + " last=" + t.lastRec + " game=" + t.game + " gameRec=" + t.gameRec);
+    return before == 0 && inBreak == 30 && t.lastRec == 30 && t.game == 2 && t.gameRec == 0;
+}
+
+(:test)
+function lullBetweenRalliesNotKept(logger as Logger) as Boolean {
+    // 1 min of waiting mid-game is measured but thrown away when play goes on
+    var t = makeTracker();
+    feedHr(t, 320, true, 160, 160);
+    feedHr(t, 70, false, 158, 130);
+    feedHr(t, 60, true, 150, 150);
+    logger.debug("last=" + t.lastRec + " gameRec=" + t.gameRec + " game=" + t.game);
+    return t.lastRec == 0 && t.gameRec == 0 && t.game == 1;
+}
+
+(:test)
+function buttonDuringBreakKeepsRecovery(logger as Logger) as Boolean {
+    var t = makeTracker();
+    feedHr(t, 320, true, 160, 160);
+    feedHr(t, 60, false, 158, 130);
+    feedHr(t, 10, false, 130, 128);
+    t.nextGame(true);
+    logger.debug("last=" + t.lastRec + " game=" + t.game);
+    return t.lastRec == 30 && t.game == 2;
+}
+
+(:test)
+function strayMoveInBreakKeepsPlayEnd(logger as Logger) as Boolean {
+    // picking up the ball 30 s into the break is not play: still measured from the last rally
+    var t = makeTracker();
+    feedHr(t, 320, true, 160, 160);
+    var playEnd = t.lastPlaySec;
+    feedHr(t, 30, false, 150, 150);
+    feedHr(t, 1, true, 150, 150);
+    feedHr(t, 99, false, 130, 130);
+    logger.debug("playEnd=" + playEnd + " now=" + t.lastPlaySec + " last=" + t.lastRec);
+    return t.lastPlaySec == playEnd && t.lastRec == 30;
+}
+
+(:test)
+function burstInBreakKeepsGameRecovery(logger as Logger) as Boolean {
+    // 2026-12-12: a burst of hitting in the break must not replace the game's 30 with ~5
+    var t = makeTracker();
+    feedHr(t, 320, true, 160, 160);
+    feedHr(t, 60, false, 158, 130);
+    feedHr(t, 70, false, 130, 125);     // break: 30 kept
+    feedHr(t, 13, true, 128, 128);      // burst
+    feedHr(t, 130, false, 126, 120);    // measured again 1 min after it: small drop
+    logger.debug("gameRec=" + t.gameRec + " last=" + t.lastRec + " game=" + t.game);
+    return t.gameRec == 30 && t.lastRec == 30 && t.game == 1;
+}
+
+(:test)
+function noHeartRateNoRecovery(logger as Logger) as Boolean {
+    var t = makeTracker();
+    feedMany(t, 320, true);
+    feedMany(t, 130, false);
+    feedMany(t, 25, true);
+    logger.debug("last=" + t.lastRec + " game=" + t.game);
+    return t.lastRec == 0 && t.game == 2;
 }
 
 (:test)
@@ -283,11 +492,11 @@ function hrvFromBeats(logger as Logger) as Boolean {
 
 (:test)
 function warmupDoesNotCountAsGame(logger as Logger) as Boolean {
-    // only 3 min of play, then a long break -> still game 1
+    // under 2 min of play, then a long, total rest -> still game 1
     var t = makeTracker();
-    feedMany(t, 180, true);
+    feedMany(t, 100, true);
     feedMany(t, 150, false);
-    feedMany(t, 10, true);
+    feedMany(t, 25, true);
     return t.game == 1;
 }
 
